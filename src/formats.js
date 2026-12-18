@@ -20,12 +20,16 @@ const FORMAT_ALIASES = {
 
 const FILE_EXTENSIONS = {
   '.jsonld': 'application/ld+json',
+  '.json': 'application/ld+json',
   '.trig': TRIG,
   '.nq': NQUADS,
   '.nt': NTRIPLES,
   '.n3': 'text/n3',
   '.ttl': TURTLE,
+  '.turtle': TURTLE,
   '.rdf': 'application/rdf+xml',
+  '.xml': 'application/rdf+xml',
+  '.owl': 'application/rdf+xml',
 }
 
 export function resolveFormat (fmt) {

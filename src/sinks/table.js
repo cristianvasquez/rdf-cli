@@ -1,4 +1,5 @@
-import rdf from 'rdf-ext'
+import { xsd } from '../namespaces.js'
+import { decodeTerm } from '../terms.js'
 import { readLines } from '../utils.js'
 import { bindingToJSONL } from './bindings.js'
 
@@ -6,24 +7,23 @@ function csvEscape (value) {
   return /[,"\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
 }
 
-function decodeTerm (term) {
-  if (term.type === 'uri') return rdf.namedNode(term.value)
-  if (term.type === 'bnode') return rdf.blankNode(term.value)
-  if (term.type === 'literal') return rdf.literal(term.value, term['xml:lang'] || (term.datatype && rdf.namedNode(term.datatype)))
-  throw new Error(`unsupported SPARQL result term type: ${term.type}`)
-}
-
 // Decode the wire at the command boundary; the sink consumes Results.
 export async function readResults (stream) {
   const lines = readLines(stream)[Symbol.asyncIterator]()
   const first = await lines.next()
-  const head = first.done ? null : JSON.parse(first.value).head
+  if (first.done) throw new Error('no input')
+  let head
+  try { head = JSON.parse(first.value).head } catch { head = null }
   if (!Array.isArray(head?.vars) || !head.vars.every((v) => typeof v === 'string')) {
     throw new Error('expected a head record with vars on the first line')
   }
   async function * rows () {
+    let n = 1
     for await (const line of { [Symbol.asyncIterator]: () => lines }) {
-      yield Object.fromEntries(Object.entries(JSON.parse(line)).map(([key, term]) => [key, decodeTerm(term)]))
+      n++
+      let row
+      try { row = JSON.parse(line) } catch { throw new Error(`line ${n}: not a JSON object`) }
+      yield Object.fromEntries(Object.entries(row).map(([key, term]) => [key, decodeTerm(term)]))
     }
   }
   return { vars: head.vars, rows: rows() }
@@ -36,9 +36,10 @@ function iri (value) {
 function tsvTerm (term) {
   if (term.termType === 'NamedNode') return iri(term.value)
   if (term.termType === 'BlankNode') return `_:${term.value}`
+  if (term.termType === 'Quad') return `<<( ${tsvTerm(term.subject)} ${tsvTerm(term.predicate)} ${tsvTerm(term.object)} )>>`
   const lexical = JSON.stringify(term.value)
-  if (term.language) return `${lexical}@${term.language}`
-  if (term.datatype.value !== 'http://www.w3.org/2001/XMLSchema#string') return `${lexical}^^${iri(term.datatype.value)}`
+  if (term.language) return `${lexical}@${term.language}${term.direction ? `--${term.direction}` : ''}`
+  if (term.datatype.value !== xsd.string.value) return `${lexical}^^${iri(term.datatype.value)}`
   return lexical
 }
 
@@ -61,6 +62,7 @@ export async function writeTable ({ vars, rows }, { format = 'csv', out = proces
       const term = Object.hasOwn(row, v) ? row[v] : null
       if (!term) return ''
       if (format === 'tsv') return tsvTerm(term)
+      if (term.termType === 'Quad') return csvEscape(tsvTerm(term))
       return csvEscape(term.termType === 'BlankNode' ? `_:${term.value}` : term.value)
     })
     out.write(`${cells.join(delimiter)}\n`)

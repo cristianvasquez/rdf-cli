@@ -1,13 +1,14 @@
 import { Store } from 'oxigraph'
 import { Transform } from 'node:stream'
 import rdf from 'rdf-ext'
-import { termInstance } from './sparql.js'
+import { termInstance } from '../terms.js'
 
 // Per-quad SPARQL expressions (spec/manifest.hs: filterQuads, mapQuad,
 // mapQuads). An expression sees ONE quad: ?s ?p ?o ?g, ?g unbound for the
 // default graph. Quads are evaluated in batches: each batch is loaded into a
 // fresh store and one query evaluates the expressions for every quad in it.
-// No expression joins quads, so the batch size never changes a result.
+// No expression joins quads, so the batch size never changes a result:
+// EXISTS and NOT EXISTS, the only expressions that read other quads, are rejected.
 
 const BATCH_SIZE = 512
 const PATTERN = '{ ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } }'
@@ -16,6 +17,16 @@ const VAR = { match: 'rdfcli_match', subject: 'rdfcli_s', predicate: 'rdfcli_p',
 
 // The graph rewrite that sets the default graph (GraphRewrite ToDefault).
 export const TO_DEFAULT = 'default'
+
+// EXISTS takes a graph pattern, which would join the quads of one batch.
+// String literals and IRIs are removed first, so the word inside them is allowed.
+const QUOTED = /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|<[^<>"{}|^`\\\s]*>/g
+
+function assertNoExists (expr) {
+  if (/\bEXISTS\b/i.test(expr.replace(QUOTED, ' '))) {
+    throw new Error('invalid expression: EXISTS is not supported, an expression sees one quad; use construct for a join')
+  }
+}
 
 // Check the query once, so a syntax error fails before any quad is read.
 function compile (query) {
@@ -68,6 +79,7 @@ function batched (evaluate) {
 
 // Keep the quads where the expression is true. An expression error counts as false.
 export function filterQuads (expr) {
+  assertNoExists(expr)
   const query = compile(`SELECT ?s ?p ?o ?g WHERE { ${PATTERN} FILTER(${expr}) }`)
   return batched(function * (quads) {
     for (const row of batchStore(quads).query(query)) yield rowQuad(row)
@@ -84,6 +96,7 @@ const VALID = {
 }
 
 function mapQuery (where, rewrite) {
+  for (const expr of [where, ...POSITIONS.map((p) => rewrite[p])]) if (expr !== undefined) assertNoExists(String(expr))
   const positions = POSITIONS.filter((p) => rewrite[p] !== undefined && rewrite[p] !== TO_DEFAULT)
   if (!POSITIONS.some((p) => rewrite[p] !== undefined)) throw new Error('map: provide at least one rewrite (-s, -p, -o, -g)')
   const projections = positions.map((p) => `((${rewrite[p]}) AS ?${VAR[p]})`).join(' ')

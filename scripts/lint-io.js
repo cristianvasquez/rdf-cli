@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Lint: the command io:{} annotations must match the Cmd algebra in spec/manifest.hs.
 // The Haskell spec is the source of truth for command input/output stream kinds; the
-// io:{} fields (which feed scripts/manifest.js) must stay in sync with it. This scans the
+// io:{} fields (which feed `dev-kit cli-manifest`) must stay in sync with it. This scans the
 // regular `Name :: Cmd 'In 'Out` constructors — it does not parse arbitrary Haskell.
 import { commands } from '../src/commands/index.js'
 import { parseCmdAlgebra } from './cmd-algebra.js'

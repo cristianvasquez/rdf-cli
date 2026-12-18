@@ -98,3 +98,15 @@ test('mapQuad returns quad or error for one quad', () => {
   const failed = mapQuad('true', { predicate: '"lit"' }, input[0])
   assert.match(failed.error.message, /not valid as predicate/)
 })
+
+test('EXISTS is rejected: it would join the quads of one batch', () => {
+  assert.throws(() => filterQuads('EXISTS { ?s a <urn:T> }'), /EXISTS is not supported/)
+  assert.throws(() => filterQuads('not exists { ?s ?p ?x }'), /EXISTS is not supported/)
+  assert.throws(() => mapQuads('EXISTS { ?s ?p ?x }', { graph: '<urn:g>' }), /EXISTS is not supported/)
+  assert.throws(() => mapQuads('true', { object: 'IF(EXISTS { ?s ?p ?x }, 1, 2)' }), /EXISTS is not supported/)
+})
+
+test('the word EXISTS inside a string or an IRI is allowed', async () => {
+  const out = await run(filterQuads('CONTAINS("x EXISTS", \'EXISTS\') && ?s != <urn:EXISTS>'), input)
+  assert.equal(out.length, input.length)
+})

@@ -60,6 +60,10 @@ before(async () => {
     } else if (path === '/plain') {
       response.writeHead(200, { 'content-type': 'text/plain' })
       response.end('hello')
+    } else if (path === '/headers') {
+      response.writeHead(200, { 'content-type': 'text/turtle' })
+      response.end(`<http://example.org/r> <http://example.org/accept> ${JSON.stringify(request.headers.accept ?? '')} ;
+  <http://example.org/prefer> ${JSON.stringify(request.headers.prefer ?? '')} .\n`)
     } else if (path === '/auth') {
       response.writeHead(request.headers.authorization === 'Bearer t' ? 200 : 401, { 'content-type': 'text/turtle' })
       response.end(DOC)
@@ -153,6 +157,22 @@ test('fetchIri throws on an HTTP error', async () => {
 
 test('fetchIri throws on a media type without a parser', async () => {
   await assert.rejects(fetchIri(`${base}/plain`), /no parser for media type text\/plain/)
+})
+
+const headerValue = (quads, name) => quads.find((q) => q.predicate.value === `http://example.org/${name}`).object.value
+
+test('fetchIri prefers the descriptions of the members of a container by default', async () => {
+  const quads = await collect(await fetchIri(`${base}/headers`))
+  assert.equal(headerValue(quads, 'prefer'), 'return=representation; include="http://www.w3.org/ns/oa#PreferContainedDescriptions"')
+  assert.match(headerValue(quads, 'accept'), /application\/n-quads/)
+})
+
+test('fetchIri: a given header replaces the default of the same name, in any case', async () => {
+  const quads = await collect(await fetchIri(`${base}/headers`, {
+    headers: { Prefer: 'return=minimal', ACCEPT: 'text/turtle' },
+  }))
+  assert.equal(headerValue(quads, 'prefer'), 'return=minimal')
+  assert.equal(headerValue(quads, 'accept'), 'text/turtle')
 })
 
 test('fetchIri sends the given headers', async () => {
@@ -281,10 +301,57 @@ test('rdf fetch reads IRIs from stdin and exits 1 when one fails', async () => {
   assert.match(stderr, /missing: HTTP 404/)
 })
 
+test('rdf fetch fetches IRI arguments and does not read stdin', async () => {
+  const { code, stdout, stderr } = await run(['fetch', '--graph-from', 'iri', `${base}/doc`, `${base}/missing`], `${base}/plain\n`)
+  assert.equal(code, 1)
+  assert.equal(stdout.trim().split('\n').length, 2)
+  assert.ok(stdout.includes(`<${base}/doc>`))
+  assert.match(stderr, /missing: HTTP 404/)
+  assert.doesNotMatch(stderr, /plain/)
+})
+
+test('rdf fetch with IRI arguments sends --header', async () => {
+  const { code, stderr } = await run(['fetch', '-H', 'Authorization: Bearer t', '--header=X-A: a', `${base}/auth`])
+  assert.equal(code, 0, stderr)
+})
+
 test('rdf fetch sends --header', async () => {
   const { code } = await run(['fetch', '-H', 'Authorization: Bearer t'], `${base}/auth\n`)
   assert.equal(code, 0)
 })
+
+for (const command of ['fetch', 'endpoint-select', 'endpoint-construct']) {
+  test(`rdf ${command} preserves repeated headers`, async () => {
+    let headers
+    const receiver = createServer((request, response) => {
+      headers = request.headers
+      if (command === 'endpoint-select') {
+        response.writeHead(200, { 'content-type': 'application/sparql-results+json' })
+        response.end('{"head":{"vars":[]},"results":{"bindings":[]}}')
+      } else {
+        response.writeHead(200, { 'content-type': 'text/turtle' })
+        response.end(DOC)
+      }
+    })
+    await promisify(receiver.listen.bind(receiver))(0, '127.0.0.1')
+    try {
+      const endpoint = `http://127.0.0.1:${receiver.address().port}/`
+      const args = [command, '-H', 'Authorization: Bearer t',
+        '--header=X-First: one', '-HX-Second: two']
+      if (command !== 'fetch') {
+        args.push(endpoint, command === 'endpoint-select'
+          ? 'SELECT * WHERE { ?s ?p ?o }' : 'CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }')
+      }
+      const { code, stderr } = await run(args, command === 'fetch' ? `${endpoint}\n` : '')
+      assert.equal(code, 0, stderr)
+      assert.equal(headers.authorization, 'Bearer t')
+      assert.equal(headers['x-first'], 'one')
+      assert.equal(headers['x-second'], 'two')
+    } finally {
+      await promisify(receiver.close.bind(receiver))()
+    }
+  })
+}
 
 test('rdf endpoint-select emits JSON Lines', async () => {
   const { code, stdout } = await run(['endpoint-select', `${base}/sparql`,

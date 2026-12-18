@@ -1,6 +1,8 @@
 import { Store } from 'oxigraph'
 import { Readable } from 'node:stream'
 import rdf from 'rdf-ext'
+import { decodeTerm, termInstance } from '../terms.js'
+import { listIndex as indexLists } from './listIndex.js'
 
 const MATERIALIZE_STATS = Symbol('rdf-cli.materialize.stats')
 
@@ -10,15 +12,6 @@ export function getMaterializeStats (store) {
     quadsOut: store?.size ?? 0,
     droppedIn: 0,
   }
-}
-
-export function termInstance (term) {
-  if (term.termType === 'Literal')
-    return rdf.literal(term.value, term.language || term.datatype)
-  if (term.termType === 'NamedNode') return rdf.namedNode(term.value)
-  if (term.termType === 'BlankNode') return rdf.blankNode(term.value)
-  if (term.termType === 'DefaultGraph') return rdf.defaultGraph()
-  return term
 }
 
 // Drain a quad stream into an oxigraph store. This is the single materialization
@@ -42,8 +35,9 @@ export async function materialize (source) {
   return store
 }
 
-// Copy a store back into an rdf-ext dataset (e.g. for shacl-engine, which needs a
-// dataset rather than a SPARQL store). Terms are re-instantiated as rdf-ext terms.
+// Copy a store back into an rdf-ext dataset (e.g. for a consumer that needs a
+// dataset rather than a SPARQL store, such as the plugin rdf-validate). Terms
+// are re-instantiated as rdf-ext terms.
 export function storeToDataset (store) {
   const dataset = rdf.dataset()
   for (const quad of store.match()) {
@@ -59,8 +53,8 @@ export function storeToDataset (store) {
   return dataset
 }
 
-function * constructQuads (store, query) {
-  for (const triple of store.query(query)) {
+function * constructQuads (triples) {
+  for (const triple of triples) {
     yield rdf.quad(
       termInstance(triple.subject),
       termInstance(triple.predicate),
@@ -70,45 +64,56 @@ function * constructQuads (store, query) {
   }
 }
 
-function resultTerm (term) {
-  if (term.type === 'uri') return rdf.namedNode(term.value)
-  if (term.type === 'bnode') return rdf.blankNode(term.value)
-  if (term.type === 'literal' || term.type === 'typed-literal') {
-    return rdf.literal(term.value, term['xml:lang'] || (term.datatype && rdf.namedNode(term.datatype)))
-  }
-  if (term.type === 'triple') {
-    return rdf.quad(resultTerm(term.value.subject), resultTerm(term.value.predicate), resultTerm(term.value.object))
-  }
-  throw new Error(`unsupported SPARQL result term type: ${term.type}`)
-}
-
 function * selectBindings (bindings) {
   for (const binding of bindings) {
-    yield Object.fromEntries(Object.entries(binding).map(([key, term]) => [key, resultTerm(term)]))
+    yield Object.fromEntries(Object.entries(binding).map(([key, term]) => [key, decodeTerm(term)]))
   }
+}
+
+// The query form from the prologue: SELECT, CONSTRUCT (also DESCRIBE) or ASK.
+// null when the text does not start like a query; the engine then reports the
+// syntax error.
+export function queryForm (query) {
+  let rest = query
+  for (;;) {
+    rest = rest.replace(/^(?:\s+|#[^\n]*)+/, '')
+    const decl = rest.match(/^(?:BASE\s*<[^>]*>|PREFIX\s+[^\s:]*:\s*<[^>]*>|VERSION\s+(?:"[^"]*"|'[^']*'))/i)
+    if (!decl) break
+    rest = rest.slice(decl[0].length)
+  }
+  const form = rest.match(/^(SELECT|CONSTRUCT|DESCRIBE|ASK)\b/i)?.[1].toUpperCase()
+  return form === 'DESCRIBE' ? 'CONSTRUCT' : form ?? null
+}
+
+function checkForm (query, expected) {
+  const form = queryForm(query)
+  if (form && form !== expected) throw new Error(`expected ${expected === 'ASK' ? 'an' : 'a'} ${expected} query, got ${form}`)
 }
 
 // SPARQL CONSTRUCT over a materialized store. Output is graphless.
 export function construct (store, query) {
-  return Readable.from(constructQuads(store, query), { objectMode: true })
+  checkForm(query, 'CONSTRUCT')
+  // Run the query now, so that a query error throws here, not in the stream.
+  return Readable.from(constructQuads(store.query(query)), { objectMode: true })
 }
 
 // Use the engine's result head, including for SELECT * and zero solutions.
 export function select (store, query) {
+  checkForm(query, 'SELECT')
   const result = JSON.parse(store.query(query, { results_format: 'application/sparql-results+json' }))
   return { vars: result.head.vars, rows: selectBindings(result.results.bindings) }
 }
 
 // SPARQL ASK over a materialized store.
 export function ask (store, query) {
+  checkForm(query, 'ASK')
   const result = store.query(query)
-  if (typeof result !== 'boolean') throw new Error('not an ASK query')
+  if (typeof result !== 'boolean') throw new Error('expected an ASK query')
   return result
 }
 
 // Sequential CONSTRUCT pipeline (spec/manifest.hs: 'chainConstructs') — the
-// Kleisli-composition monoid, and the DIFFERENT operation from a claimer's
-// view fan-out ('runViews' is traverse in a commuting applicative). Order is
+// Kleisli-composition monoid. Order is
 // significant and step n+1 sees ONLY step n's output, so a step that wants to
 // keep something has to re-emit it. That is the whole boundary: what one step
 // hands the next is exactly what it CONSTRUCTs, nothing implicit.
@@ -123,14 +128,28 @@ export function ask (store, query) {
 //
 // Precondition: graphless input. Every step's WHERE runs against the default
 // graph and `construct` emits graphless, so a named-graph quad would be
-// dropped at the first step. Inside a claimer that holds by construction (the
-// working set is the graphless subset of the wire); a direct caller that has
-// named data pipes `dropGraph` first, the same rule claiming itself follows.
-export async function chainConstructs (queries, quads) {
+// dropped at the first step. A caller that has named data pipes `dropGraph`
+// first. (The plugin rdf-claim gives each view a graphless working set.)
+//
+// With `listIndex`, each step's store also holds the list index of that
+// step's input (listIndex.js), in its own named graph. A step emits only what
+// it CONSTRUCTs, so the index never crosses a step boundary; each step reads
+// an index of its own input, also after a step renamed list cells.
+export async function chainConstructs (queries, quads, { listIndex = false } = {}) {
   let current = quads
   for (const query of queries) {
-    const store = await materialize(current)
+    const store = await materializeStep(current, { listIndex })
     current = construct(store, query)
   }
   return current
+}
+
+// One store for one query: the input, plus its list index on request.
+async function materializeStep (quads, { listIndex = false } = {}) {
+  if (!listIndex) return materialize(quads)
+  const input = []
+  for await (const quad of quads) input.push(quad)
+  const store = await materialize(input)
+  for (const quad of indexLists(input)) store.add(quad)
+  return store
 }

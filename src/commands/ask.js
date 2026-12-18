@@ -2,7 +2,7 @@ import { defineCommand } from 'citty'
 import { NQUADS } from '../formats.js'
 import { readFromStdin } from '../sources/stdin.js'
 import { ask, materialize } from '../transforms/sparql.js'
-import { fail, queryArgs, readQuery } from './shared.js'
+import { queryArgs, readQuery } from './shared.js'
 
 export default defineCommand({
   io: { stdin: 'NQuads', stdout: 'Text' },
@@ -15,12 +15,7 @@ export default defineCommand({
   async run ({ args }) {
     const query = await readQuery(args)
     const store = await materialize(await readFromStdin(NQUADS))
-    let result
-    try {
-      result = ask(store, query)
-    } catch (error) {
-      fail(`ask: ${error.message}`)
-    }
+    const result = ask(store, query)
     process.stdout.write(`${result}\n`)
     if (!result) process.exitCode = 1
   },

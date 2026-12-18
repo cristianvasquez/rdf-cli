@@ -1,17 +1,29 @@
+import { createRequire } from 'node:module'
 import formats from '@rdfjs/formats'
 import { Lexer } from 'n3'
 import rdf from 'rdf-ext'
 
 const N3_TYPES = new Set(['text/turtle', 'application/trig', 'application/n-triples', 'application/n-quads', 'text/n3'])
 
-// n3 2.7.12 reads "@prefix" and "@base" after a literal as a language tag, also
+// n3 reads "@prefix" and "@base" after a literal as a language tag, also
 // after whitespace: 'VERSION "1.2"' followed by '@prefix' fails. The Turtle
 // grammar reserves them as keywords. The lexer is the parser's default one
 // (no format option: not line mode, not N3), with these two words excluded
-// from language tags.
-function lexer () {
+// from language tags. The lexer regex has two forms: n3 2.7.12 anchors it
+// (/^@(...)/i, called with exec on the remaining input); n3 2.13.12 makes it
+// sticky (/@(...)/iy, called at a position). The override is derived from the
+// installed regex and copies its flags: an anchored literal without the y flag
+// matches only at position 0 in 2.13.12 and drops every tag.
+const N3_VERSION = createRequire(import.meta.url)('n3/package.json').version
+const KEYWORDS = '(?!(?:prefix|base)(?![a-z0-9-]))'
+
+export function lexer () {
   const l = new Lexer({ lineMode: false, n3: false })
-  l._langcode = /^@(?!(?:prefix|base)(?![a-z0-9-]))([a-z]+(?:-[a-z0-9]+)*)(?=[^a-z0-9])/i
+  const { source, flags } = l._langcode
+  if (source.split('@(').length !== 2) {
+    throw new Error(`n3 ${N3_VERSION}: unexpected language tag regex ${l._langcode}`)
+  }
+  l._langcode = new RegExp(source.replace('@(', `@${KEYWORDS}(`), flags)
   return l
 }
 

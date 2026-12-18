@@ -106,63 +106,27 @@ assert_empty "$(cat "$TMP/err")" "construct: --query-file has no stderr"
 out=$($CLI --version)
 assert_contains "$out" "$(node -p "require('$ROOT/package.json').version")" "cli: --version matches package.json"
 
-printf '\nvalidate\n'
+printf '\nexternal plugins\n'
 
-out=$($CLI read "$ROOT/tests/fixtures/person-valid.ttl" \
-  | $CLI validate --shapes "$ROOT/tests/fixtures/person-shape.ttl")
-assert_contains "$out" "<urn:validation-report>" "validate custom: default report graph present"
-assert_contains "$out" "example.org/alice" "validate custom: input data preserved"
-
-if $CLI read "$ROOT/tests/fixtures/person-invalid.ttl" \
-  | $CLI validate --shapes "$ROOT/tests/fixtures/person-shape.ttl" \
-  >"$TMP/person-invalid.nq"; then
-  fail "validate custom: expected invalid data to fail"
-else
-  ok "validate custom: invalid data exits non-zero"
+mkdir -p "$TMP/plugins"
+cat >"$TMP/plugins/rdf-echo-plugin" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--help" ]]; then
+  echo "Echo plugin for smoke testing."
+  exit 0
 fi
-assert_contains "$(cat "$TMP/person-invalid.nq")" "<urn:validation-report>" "validate custom: invalid report still emitted"
+cat
+EOF
+chmod +x "$TMP/plugins/rdf-echo-plugin"
+PLUGIN_PATH="$TMP/plugins:$PATH"
 
-out=$($CLI read "$ROOT/tests/fixtures/person-shape.ttl" \
-  | $CLI validate --builtin shacl --report-graph urn:report:meta)
-assert_contains "$out" "<urn:report:meta>" "validate builtin shacl: custom report graph present"
+out=$($CLI read "$DATA/bob-likes-alice.ttl" | PATH="$PLUGIN_PATH" $CLI echo-plugin) \
+  && ok "external plugin: exits 0 and passes stream through" \
+  || fail "external plugin: exits non-zero"
+assert_contains "$out" "Bob" "external plugin: stream data preserved"
 
-out=$($CLI read "$ROOT/tests/fixtures/skos-valid.ttl" \
-  | $CLI validate --builtin skos)
-assert_contains "$out" "<urn:validation-report>" "validate builtin skos: default report graph present"
-
-if $CLI read "$ROOT/tests/fixtures/skos-invalid.ttl" \
-  | $CLI validate --builtin skos --markdown-report \
-  >"$TMP/skos-invalid.nq" 2>"$TMP/skos-invalid.err"; then
-  fail "validate builtin skos: expected invalid data to fail"
-else
-  ok "validate builtin skos: invalid data exits non-zero"
-fi
-assert_contains "$(cat "$TMP/skos-invalid.nq")" "<urn:validation-report>" "validate builtin skos: invalid report still emitted"
-assert_contains "$(cat "$TMP/skos-invalid.err")" "SHACL Validation (SKOS)" "validate builtin skos: markdown report on stderr"
-
-printf '\nclaim\n'
-
-out=$($CLI read "$ROOT/tests/fixtures/person-valid.ttl" \
-  | $CLI claim "$ROOT/tests/fixtures/person-claimer.trig")
-assert_contains "$out" "<urn:claimers:person:source>" "claim: owned quads land in the source graph"
-assert_contains "$out" "<urn:claimers:person:frontier>" "claim: borrowed navigation quads copied to the frontier graph"
-assert_lines "$(printf '%s\n' "$out" | grep 'syntax-ns#type')" 2 "claim: borrowed type quad appears twice (frontier copy + graphless original)"
-assert_contains "$out" "<urn:views:person-card>" "claim: view quads land in the view graph"
-assert_contains "$out" "label" "claim: view derived the label"
-assert_contains "$out" '"30"' "claim: unclaimed age quad passes through"
-
-out=$($CLI read "$ROOT/tests/fixtures/person-valid.ttl" \
-  | $CLI claim "$ROOT/tests/fixtures/person-claimer.trig" \
-  | $CLI claim "$ROOT/tests/fixtures/person-claimer.trig")
-assert_contains "$out" "<urn:claimers:person:source>" "claim twice: first claim survives the second"
-assert_lines "$(printf '%s\n' "$out" | grep 'person:source')" 1 "claim twice: second pass owns nothing new (claims pass through)"
-
-if printf '' | $CLI claim "$ROOT/tests/fixtures/person-valid.ttl" 2>"$TMP/claim.err"; then
-  fail "claim: expected a document without a claimer graph to fail"
-else
-  ok "claim: rejects a document that defines no claimer"
-fi
-assert_contains "$(cat "$TMP/claim.err")" "exactly one claimer" "claim: error names the contract"
+out=$(PATH="$PLUGIN_PATH" $CLI echo-plugin --help 2>&1 || true)
+assert_contains "$out" "Echo plugin" "external plugin: --help delegates to rdf-<verb>"
 
 printf '\ngraph policy\n'
 

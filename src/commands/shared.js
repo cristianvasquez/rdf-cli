@@ -1,5 +1,6 @@
 import formats from '@rdfjs/formats'
 import { readFile } from 'node:fs/promises'
+import { parseArgs } from 'node:util'
 import { resolveFormat } from '../formats.js'
 
 // Argument definitions and checks shared by several commands.
@@ -27,9 +28,9 @@ export const queryArgs = (form) => ({
   },
 })
 
+// A command error; src/cli.js prints it as "error: <command>: <message>".
 export function fail (message) {
-  process.stderr.write(`error: ${message}\n`)
-  process.exit(1)
+  throw new Error(message)
 }
 
 // --format token → a MIME type with a parser, or exit 1.
@@ -61,9 +62,19 @@ export const httpArgs = {
 }
 
 // --header and --timeout → { headers, timeoutMs }, or exit 1.
-export function httpOpts (args) {
+export function httpOpts (args, rawArgs, argDefs) {
+  // citty 0.2 retains only the last occurrence of string options. Reparse
+  // with the command's definitions so option values cannot become headers.
+  const options = Object.fromEntries(Object.entries(argDefs)
+    .filter(([, def]) => def.type !== 'positional')
+    .map(([name, def]) => [name, {
+      type: def.type,
+      ...(def.alias ? { short: def.alias } : {}),
+      ...(name === 'header' ? { multiple: true } : {}),
+    }]))
+  const { values } = parseArgs({ args: rawArgs, options, allowPositionals: true, strict: false })
   const headers = {}
-  for (const header of [args.header ?? []].flat()) {
+  for (const header of values.header ?? []) {
     const at = header.indexOf(':')
     if (at < 1) fail(`--header expects "Name: value", got: ${header}`)
     headers[header.slice(0, at).trim()] = header.slice(at + 1).trim()

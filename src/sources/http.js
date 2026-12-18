@@ -2,6 +2,7 @@ import formats from '@rdfjs/formats'
 import { SparqlEndpointFetcher } from 'fetch-sparql-endpoint'
 import { Readable } from 'node:stream'
 import rdf from 'rdf-ext'
+import { oa } from '../namespaces.js'
 import { parseQuads } from './parse.js'
 import { assignDefaultGraph, scopeBlankNodes } from './paths.js'
 
@@ -10,6 +11,10 @@ import { assignDefaultGraph, scopeBlankNodes } from './paths.js'
 // httpOpts = { headers: { name: value }, timeoutMs }
 
 const ACCEPT = [...formats.parsers.keys()].join(', ')
+
+// Ask a container for the descriptions of its members, not only their IRIs
+// (W3C Web Annotation Protocol §5.3). It is a hint: a server can ignore it.
+const PREFER = `return=representation; include="${oa.PreferContainedDescriptions.value}"`
 
 const QUAD_TYPES = ['application/n-quads', 'application/trig']
 const CONSTRUCT_ACCEPT = [
@@ -22,9 +27,12 @@ const mediaType = (contentType) => contentType?.split(';')[0].trim().toLowerCase
 // Dereference one IRI. Throws on an HTTP error or a media type without a parser.
 // The base IRI is the final URL after redirects; the graph (graphFrom 'iri') is
 // the requested IRI.
+// The given headers replace the defaults by name, without regard to case.
 export async function fetchIri (iri, { headers = {}, timeoutMs } = {}, graphFrom) {
+  const request = new Headers({ accept: ACCEPT, prefer: PREFER })
+  for (const [name, value] of Object.entries(headers)) request.set(name, value)
   const response = await fetch(iri, {
-    headers: { accept: ACCEPT, ...headers },
+    headers: request,
     signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined,
   })
   if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)

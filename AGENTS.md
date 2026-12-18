@@ -31,7 +31,9 @@ The manifest is layered: RDF core → stream carriers → formats → sources �
 sinks → the `Cmd` stream algebra (the CLI verbs, kind-indexed) → the `Operation`/`Envelope`
 pipeline (the library composition layer with provenance).
 
-[`spec/claim.md`](spec/claim.md) gives the design rationale for claimers.
+## Plugins
+
+A plugin is one atomic operation in two forms, in its own repository. CLI form: the bin `rdf-<verb>`; `rdf <verb>` runs it as an external command (`src/external.js`). API form: an operation named `<verb>`, exported from `rdf-<verb>/pipeline`, for `pipe` of `rdf-cli/pipeline`. A plugin states its own stream kinds in its own manifest. A built-in command wins over an external command, so a plugin verb must not be a built-in. Examples: `rdf-validate` (SHACL validation), `rdf-claim` (claimers) and `rdf-reason` (N3 rules with eyeling). Do not add their functions back to rdf-cli.
 
 ## Docs are generated
 

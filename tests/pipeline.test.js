@@ -7,13 +7,10 @@ import {
   materialize,
   pipe,
   readPaths,
-  requireConformance,
   select,
-  validate,
 } from '../src/pipeline/index.js'
 
 const fixtures = fileURLToPath(new URL('./fixtures', import.meta.url))
-const shapes = `${fixtures}/person-shape.ttl`
 
 async function collect (iterable) {
   const out = []
@@ -49,51 +46,6 @@ test('pipe threads value through materialization boundaries and records history'
   assert.ok(env.history[1].meta.quadsOut > 0)
   assert.equal(env.history[1].meta.droppedIn, 0)
   assert.ok(env.history.every((r) => typeof r.meta.durationMs === 'number'))
-})
-
-test('validate records its verdict in history as provenance', async () => {
-  const env = await pipe(
-    readPaths([`${fixtures}/person-valid.ttl`]),
-    materialize,
-    validate([shapes]),
-  )()
-
-  const v = env.history.at(-1)
-  assert.equal(v.kind, 'validate')
-  assert.equal(v.meta.validation.conforms, true)
-  assert.ok(Array.isArray(v.meta.validation.violations))
-  assert.ok(v.meta.quadsIn > 0)
-  assert.ok(v.meta.quadsOut > v.meta.quadsIn)
-})
-
-test('requireConformance passes when the upstream validation conformed', async () => {
-  const env = await pipe(
-    readPaths([`${fixtures}/person-valid.ttl`]),
-    materialize,
-    validate([shapes]),
-    requireConformance,
-  )()
-
-  assert.equal(env.history.at(-1).kind, 'require-conformance')
-  assert.equal(env.history.at(-1).meta.passed, true)
-})
-
-test('requireConformance aborts when the upstream validation did not conform', async () => {
-  await assert.rejects(
-    pipe(
-      readPaths([`${fixtures}/person-invalid.ttl`]),
-      materialize,
-      validate([shapes]),
-      requireConformance,
-      select('SELECT ?s WHERE { ?s ?p ?o }'), // must never run
-    )(),
-    (err) => {
-      assert.ok(err instanceof Abort)
-      assert.equal(err.opId, 'require-conformance')
-      assert.match(err.reason, /did not conform/)
-      return true
-    },
-  )
 })
 
 test('an operation rejects when handed the wrong value type', async () => {

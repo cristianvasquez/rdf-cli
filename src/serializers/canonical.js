@@ -15,6 +15,7 @@ import { isDirectional, termToNT } from './ntriples.js'
 // again. The canonical labels then have gaps (the encoding nodes use some).
 // Without such terms, the output is that of rdf-canonize. Synchronous.
 // Options as @rdfjs/normalize (rdf-ext dataset.toCanonical()).
+// _canonizeSync is not public API of rdf-canonize: package.json pins 5.0.0.
 
 const NS = 'urn:x-rdf-cli:triple-term'
 const GRAPH = rdf.namedNode(NS)

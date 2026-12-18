@@ -17,6 +17,8 @@
 --   * @Either Error a@  — the JS implementation @throw@s on this path.
 --   * @Maybe a@         — the JS returns @null@ / @undefined@ on this path.
 --   * @IO a@ that "never returns" — the JS calls @process.exit@ (noted inline).
+--     Only CLI code (src/cli.js, src/commands, src/external.js) exits; library
+--     code throws.
 --   * @Stream a@        — an async, single-pass sequence (a Node @Readable@ in object
 --                         mode, or an async generator). Produced lazily, consumed once.
 --
@@ -27,8 +29,7 @@
 --
 --   1. Commands       the CLI verbs as a typed stream algebra ('Cmd'), and how they compose
 --   2. Sources        read, from-paths, fetch, endpoint-select, endpoint-construct
---   3. Transforms     filter, map, select, construct, ask, claim, validate, skolem,
---                     canonicalize, dispatch
+--   3. Transforms     filter, map, select, construct, ask, skolem, canonicalize, dispatch
 --   4. Sinks          pretty, table
 --   5. Library        the 'Op' layer with provenance; the public surface
 --   6. Foundations    RDF core, stream carriers, formats, utils (vocabulary used above)
@@ -56,12 +57,13 @@ data StreamKind
   | NQuads              -- ^ the normalized dataset stream on the wire.
   | JSONLinesBindings   -- ^ SELECT output: first {"head":{"vars":[...]}} in projection order,
                         --   then one SPARQL 1.1 JSON binding per line: terms have type uri|literal|bnode,
-                        --   value, optional xml:lang/datatype; unbound keys are absent.
+                        --   value, optional xml:lang/datatype/its:dir; a triple term has type triple and a
+                        --   value of subject, predicate, object (SPARQL 1.2); unbound keys are absent.
                         --   The head is present even with zero solutions.
   | ResultsDocument     -- ^ serialized SPARQL results document (CSV, TSV, JSON).
   | Text                -- ^ a sink's human/text output.
   | PathLines           -- ^ one file path per line (from-paths' stdin).
-  | IriLines            -- ^ one IRI per line (fetch's stdin).
+  | IriLines            -- ^ one IRI per line (fetch's stdin, when it has no IRI args).
   | Nil                 -- ^ stdin is not read: the command is a pipeline origin.
 
 
@@ -73,7 +75,7 @@ data StreamKind
 data Cmd (i :: StreamKind) (o :: StreamKind) where
   Read         :: Cmd 'RDF        'NQuads             -- ^ or file args → NQuads (bytes-in variant). @--format@ forces the format.
   FromPaths    :: Cmd 'PathLines  'NQuads             -- ^ @--format@ as 'Read'.
-  Fetch        :: Cmd 'IriLines   'NQuads             -- ^ 'fetchIris'; exit 1 when any IRI failed.
+  Fetch        :: Cmd 'IriLines   'NQuads             -- ^ or IRI args; 'fetchIris'; exit 1 when any IRI failed.
   EndpointSelect    :: Iri -> Query -> Cmd 'Nil 'JSONLinesBindings  -- ^ 'endpointSelect'.
   EndpointConstruct :: Iri -> Query -> Cmd 'Nil 'NQuads             -- ^ 'endpointConstruct'.
   Filter       :: Expr -> Cmd 'NQuads 'NQuads         -- ^ 'filterQuads'.
@@ -81,13 +83,16 @@ data Cmd (i :: StreamKind) (o :: StreamKind) where
   Select       :: Query -> Cmd 'NQuads 'JSONLinesBindings
   Construct    :: Query -> Cmd 'NQuads 'NQuads
   Ask          :: Query -> Cmd 'NQuads 'Text          -- ^ prints true|false; exit 1 on false.
-  Claim        :: FilePath -> Cmd 'NQuads 'NQuads     -- ^ one claimer per process; pipe several to cascade.
-  Validate     :: Cmd 'NQuads 'NQuads                 -- ^ exit code 1 on non-conformance.
   Skolem       :: Cmd 'NQuads 'NQuads
   Canonicalize :: Cmd 'NQuads 'NQuads                 -- ^ 'canonicalize'.
   Dispatch     :: Iri -> Cmd 'NQuads 'NQuads          -- ^ 'dispatch'; file writes are a side effect.
   Pretty       :: Cmd 'NQuads 'RDF                    -- ^ emits re-readable serialized RDF; unknown format ⇒ exit 1.
   Table        :: Cmd 'JSONLinesBindings 'ResultsDocument
+
+-- Error handler (src/cli.js 'report'): an error of a command, also a stream
+-- error that nothing awaits, is one line "error: <command>: <message>" on
+-- stderr, and exit 1. No stack trace.
+reportError :: String {- command -} -> Error -> IO ()  -- ^ never returns.
 
 -- Law (Table/JSON): table -f json emits a valid SPARQL JSON results document
 -- with the same vars and bindings as the wire.
@@ -117,7 +122,7 @@ data Pipeline (i :: StreamKind) (o :: StreamKind) where
 infixr 5 :>
 
 -- | Append whole pipelines: reusable fragments (a standard ingest prefix, a
--- standard validation suffix) compose instead of being re-spelled.
+-- standard output suffix) compose instead of being re-spelled.
 (>>>) :: Pipeline i m -> Pipeline m o -> Pipeline i o
 
 -- | The interpreter is the free category's universal property: give each
@@ -132,6 +137,46 @@ foldPipeline
 
 -- Well-typed:   Read :> Select q :> Table :> Done    :: Pipeline 'RDF 'Text
 -- Ill-typed:    Read :> Table :> Done   -- NQuads ≠ JSONLinesBindings, rejected.
+
+-- | External commands, as in git: @rdf <name> args@ runs the executable
+-- @rdf-<name>@ from PATH when <name> is not a 'Cmd' verb. stdin, stdout and
+-- stderr pass through; the exit code is the exit code of the external command.
+-- An external command is outside the 'Cmd' algebra: rdf-cli does not know its
+-- wire kinds, so a 'Pipeline' cannot check it. The external command states its
+-- kinds in its own @--help@.
+--
+-- Plugin rule: a plugin is ONE atomic operation in two forms.
+--   CLI form: the executable @rdf-<verb>@; @rdf <verb>@ runs it (an external command).
+--   API form: an 'Op' named <verb>, exported from @rdf-<verb>/pipeline@,
+--             which composes with the other ops by the pipe of this library (section 5); the plain
+--             functions are exported from @rdf-<verb>@.
+-- A plugin states its own wire kinds in its own manifest. Examples: rdf-validate
+-- (SHACL validation) and rdf-claim (claimers). A plugin verb must not also be a
+-- 'Cmd' verb, because the built-in wins.
+data Invocation
+  = Builtin [String]             -- ^ a 'Cmd' verb (or none, or an unknown name): citty runs it.
+  | External FilePath [String]   -- ^ the @rdf-<name>@ executable and its arguments.
+
+-- | A 'Cmd' verb wins over an external command of the same name. A name that is
+-- not a verb and has no @rdf-<name>@ on PATH stays 'Builtin': citty reports it.
+resolveInvocation :: [String] -> IO Invocation
+
+-- | The names of the @rdf-*@ executables on PATH, sorted. @rdf --help@ lists them.
+externalCommands :: IO [String]
+
+-- | The purpose of an external command, for the root @rdf --help@ only: run
+-- @rdf-<name> --help@ (stdin closed, 2 s timeout) and take 'purposeOf' its
+-- stdout. 'Nothing' when the run fails, times out, exits non-zero, or
+-- 'purposeOf' gives 'Nothing'; the help then leaves that command out and
+-- only counts it. It stays runnable: 'resolveInvocation' does not use this.
+externalPurpose :: FilePath -> IO (Maybe String)
+
+-- | The first sentence of the first non-empty line that is not a @usage:@ line
+-- (ANSI colors removed).
+purposeOf :: String -> Maybe String
+
+-- | Never returns: the process exits with the code of the external command.
+runExternal :: FilePath -> [String] -> IO ()
 
 --------------------------------------------------------------------------------
 -- 2. Sources  (src/sources)
@@ -160,10 +205,10 @@ readFromPaths :: PathStream -> ReadOpts -> QuadStream
 readFromGlob  :: [Pattern] -> ReadOpts -> QuadStream
 
 -- | Read RDF bytes from stdin. With a hint, stream directly; without, buffer and
--- 'detectFormat'. Calls @process.exit 1@ when the format cannot be detected.
+-- 'detectFormat'. Left when the format cannot be detected.
 -- Stdin is one blank-node scope: labels pass unchanged, so the N-Quads wire
 -- keeps them stable from stage to stage.
-readFromStdin :: Maybe MimeType -> IO QuadStream
+readFromStdin :: Maybe MimeType -> IO (Either Error QuadStream)
 
 -- Remote sources  (src/sources/http.js). HTTP is a transport, not a format:
 -- 'fetchIri' is 'streamFileQuads' with an IRI as the location; the endpoint
@@ -181,7 +226,11 @@ data FetchGraphFrom
   = Requested   -- ^ default graph := the requested IRI, not the final URL after redirects.
 
 -- | Dereference one IRI with content negotiation; the parser comes from the
--- response Content-Type, with the same formats as 'read'. HTTP error or
+-- response Content-Type, with the same formats as 'read'. The request has
+-- Prefer: return=representation; include="oa:PreferContainedDescriptions"
+-- (W3C Web Annotation Protocol), so a container that reads it gives the
+-- descriptions of its members, not only their IRIs. A header in 'HttpOpts'
+-- replaces the default of the same name (case-insensitive). HTTP error or
 -- unknown media type ⇒ Left. The response may carry named graphs (TriG,
 -- N-Quads), so the output is NOT 'Graphless'.
 --
@@ -222,10 +271,10 @@ type Pipe a b = Stream a -> Stream b
 type QuadPipe = Pipe Quad Quad
 type Query = String
 
--- | Evidence that every graph term inside @a@ is 'DefaultGraph'. Two
--- introduction forms only: 'dropGraph' (force graphlessness — an explicit
--- policy change) and 'splitClaimable' (select the already-graphless subset
--- of a wire). Constructor private by convention. On the CLI, @map -g default@
+-- | Evidence that every graph term inside @a@ is 'DefaultGraph'. Introduced by
+-- 'dropGraph' (force graphlessness — an explicit policy change) and by ops whose
+-- output is graphless by type ('construct', 'endpointConstruct'). Constructor
+-- private by convention. On the CLI, @map -g default@
 -- is 'dropGraph' and forgets the evidence at the process boundary
 -- ('fromGraphless'): the N-Quads wire carries no types.
 newtype Graphless a = Graphless a
@@ -240,7 +289,8 @@ skolemize   :: Iri -> QuadPipe      -- ^ blank nodes → generated IRIs, consist
 -- Per-quad transforms. An 'Expr' sees ONE quad: ?s ?p ?o ?g are bound to its
 -- terms, ?g is unbound for the default graph. No joins — anything that needs
 -- more than one quad is 'construct'. They stream; nothing is materialized.
-type Expr = String   -- ^ a SPARQL 1.1 expression over ?s ?p ?o ?g.
+type Expr = String   -- ^ a SPARQL 1.1 expression over ?s ?p ?o ?g. EXISTS and NOT EXISTS
+                     --   take a graph pattern, which is a join: they are rejected (Left).
 
 -- | Keep the quads where the expression is true. An expression error counts
 -- as false (SPARQL FILTER semantics).
@@ -279,233 +329,61 @@ mapQuads :: Expr -> Rewrite -> (MapError -> IO ()) {- onMapError -} -> QuadPipe
 
 -- SPARQL: materialization is its own step, so one Store feeds many query ops
 -- instead of each op re-draining the source. Store-level ops are pure over the
--- store (oxigraph queries run synchronously).
+-- store (oxigraph queries run synchronously). Each query op checks the query
+-- form first ('queryForm'; DESCRIBE counts as CONSTRUCT): Left on another form,
+-- and Left on a syntax error of the engine.
 materialize :: QuadStream -> IO Store           -- ^ drains the stream into a store.
-select      :: Store -> Query -> Results -- ^ leaves RDF space.
-construct   :: Store -> Query -> QuadStream      -- ^ output graphless (engine can't emit graphs).
-ask         :: Store -> Query -> Bool
+select      :: Store -> Query -> Either Error Results -- ^ leaves RDF space.
+construct   :: Store -> Query -> Either Error QuadStream -- ^ output graphless (engine can't emit graphs).
+ask         :: Store -> Query -> Either Error Bool
 
--- Claimers  (src/transforms/claimer.js, src/transforms/claim.js)
---
--- A claimer is ONE claim (SHACL shapes) plus a fan-out of named views
--- (CONSTRUCTs). One document defines one claimer — 'loadClaimer' rejects
--- more — and each process applies one claimer, so the cascade IS the Unix
--- pipe and precedence is pipe order. No order metadata exists.
---
--- Claimed/rest is marked by graph terms, reusing the graph policy above: the
--- working set is the GRAPHLESS subset of the incoming stream; quads that
--- already carry a named graph were claimed upstream and pass through
--- untouched; claiming moves OWNED quads out of graphless space (source graph,
--- view graphs); the rest stays graphless for the next claimer. Hence a
--- theorem, not a runtime check: a later claimer can never take an earlier
--- claimer's quads. Half of that is the ArrowChoice fusion law — viewing the
--- wire as Stream (Either graphless named) ('splitClaimable'), 'applyClaimer'
--- acts as @left f@, and @left f >>> left g = left (f >>> g)@: composed
--- claimers only ever touch the graphless summand. The other half is
--- 'runClaimer' itself: owned quads come out NAMED (moved to the right
--- summand), so composition is monotone. 'dropGraph' is the explicit
--- injection back into the left summand. A claim also BORROWS a frontier — the quads its target
--- navigation read (e.g. rdf:type) — which feeds the views but stays graphless
--- in the rest, so shared navigation vocabulary never starves later claimers.
---
--- Views do not fold INTO EACH OTHER: every view reads the SAME claimed set,
--- independently — order-insensitive, parallelizable, each naming its own
--- output graph. The claim boundary is explicit: 'projectView' seeds each view
--- from 'ClaimedSet c', never from the whole working set.
---
--- A view's OWN queries are the other operation: 'chainConstructs', a sequence
--- in which step n+1 sees only step n's output. The two compose without either
--- law giving way, because the chain is contained inside one view — views still
--- commute with each other. That containment is what lets a derivation be
--- computed once and then used, without any view learning about another's.
---
--- How to read the phantom @c@: it names one claim rule at the type level, so
--- quads claimed by that rule cannot be confused with another rule's quads in
--- the signatures below. The set of claim rules is open — claimer documents
--- introduce them at runtime — so loaded claimers are packed with 'Some'.
-data ClaimId
-data WorkingSet                   -- ^ the graphless subset of the wire; claimable.
-
--- | The claimable working set is the graphless subset of the wire:
--- 'splitClaimable' selects it, named quads carry on as pass-through. 'claim'
--- relies on graphlessness — coverage comes back as bare (s, p, o) triples,
--- and comparing those against the working set is only sound when the working
--- set is graphless too. Making named data claimable is explicit: pipe
--- @rdf map -g default@ first.
-splitClaimable :: QuadStream -> (Graphless QuadStream, QuadStream)
-mkWorkingSet   :: Graphless QuadStream -> IO WorkingSet
-data Claims       (c :: ClaimId)  -- ^ claim rules for one claimer (currently SHACL shapes).
-data ClaimedSet   (c :: ClaimId)  -- ^ owned by 'Claims c': quads a constraint read.
-data FrontierSet  (c :: ClaimId)  -- ^ borrowed by 'Claims c': quads target navigation read.
-data ProjectedSet                 -- ^ derived quads emitted from a view feed.
-
--- | The decomposition one claim performs. Owned quads leave graphless space;
--- borrowed quads are read (target navigation, view feeds) but stay in the
--- remainder — taking navigation quads would starve later claimers of shared
--- vocabulary like rdf:type.
-data ClaimSplit c = ClaimSplit
-  { claimed   :: ClaimedSet c
-  , frontier  :: FrontierSet c
-  , remainder :: WorkingSet
-  }
-
-claim :: Claims c -> WorkingSet -> IO (ClaimSplit c)
--- Laws for @ClaimSplit claimed frontier remainder <- claim claims input@:
---   (viewed as sets of quads)
---   partition: claimed ∪ remainder = input
---   disjoint:  claimed ∩ remainder = ∅
---   borrowed:  frontier ⊆ remainder, frontier ∩ claimed = ∅
--- The partition laws lean on 'WorkingSet' being graphless (see 'mkWorkingSet').
--- Ownership of navigation quads is opt-in: a shape that wants to TAKE its
--- target quads reads them with an explicit constraint (e.g. [ sh:path rdf:type ]).
+data QueryForm = SelectForm | ConstructForm | AskForm
+-- | The form from the prologue (BASE, PREFIX, VERSION, comments skipped).
+-- Nothing when the text does not start like a query.
+queryForm :: Query -> Maybe QueryForm
 
 data Construct = ConstructQuery Query
 
--- | One derivation: run the CONSTRUCT over the claimed quads only, so its
--- WHERE cannot overreach the claim.
+-- | One derivation: run the CONSTRUCT over the input dataset; the output is
+-- only what the template emits.
 runConstruct :: Construct -> Dataset -> IO Dataset
 
--- | What a view may read: the owned quads plus the borrowed frontier. The
--- claim boundary stays explicit — never the whole working set.
-data ViewFeed (c :: ClaimId)
-
-viewFeed      :: ClaimedSet c -> FrontierSet c -> ViewFeed c
-feedToDataset :: ViewFeed c -> Dataset
-asProjected   :: Dataset -> ProjectedSet
-
--- | One named aspect of a claimer: a CHAIN of CONSTRUCTs and the graph its
--- output lands in. Naming the output is what lets several views coexist.
---
--- Non-empty by construction in the document syntax: @cascade:query@ gives one
--- query, @cascade:queries@ an RDF list of them. A list because order is
--- significant here and an RDF list is the only ordered structure available —
--- repeating a single-valued predicate would lose it.
-data View = View
-  { viewGraph   :: Iri
-  , viewQueries :: [Construct]
-  }
-
--- Law (fan-out): 'runViews' is 'traverse' over the views, and its effects
--- COMMUTE — every view reads the same feed, none reads another's output.
--- Commutativity is the one word that licenses parallelism and loadClaimer's
--- free sorting. (JS: a loop that could be Promise.all.)
---
--- Law (chain within a view): a view's queries compose by 'chainConstructs',
--- which does NOT commute. The two laws coexist because the chain never leaves
--- the view: 'projectView' is still a function of the feed alone, so the fan-out
--- stays commutative whatever any single view does internally.
--- projectView v feed = asProjected <$> chainConstructs (viewQueries v) (feedToDataset feed)
--- runViews vs feed   = traverse (\v -> (viewGraph v ,) <$> projectView v feed) vs
-projectView :: View -> ViewFeed c -> IO ProjectedSet
-runViews    :: [View] -> ViewFeed c -> IO [(Iri, ProjectedSet)]
-
--- | Sequential CONSTRUCT pipeline — a DIFFERENT operation from a claimer's
--- view fan-out, and the dichotomy has standard names: the fan-out is
--- 'traverse' in a commuting applicative ('runViews' above); the chain is the
--- Kleisli-composition monoid — order significant, step n+1 sees only step
--- n's output, so a step that wants to keep something re-emits it.
+-- | Sequential CONSTRUCT pipeline: the Kleisli-composition monoid — order
+-- significant, step n+1 sees only step n's output, so a step that wants to
+-- keep something re-emits it.
 --
 -- The CLI covers this by piping @rdf construct@ ('Construct' via ':>'); the
--- library implements it too, because in-process there is no pipe and
--- 'projectView' needs it.
--- chainConstructs = foldr (\c k -> runConstruct c >=> k) pure
-chainConstructs :: [Construct] -> Dataset -> IO Dataset
-
-data Claimer (c :: ClaimId) = Claimer
-  { claimerGraph  :: Iri     -- ^ the claimer's name; claimed quads land in 'sourceGraphOf' it.
-  , claimerClaims :: Claims c
-  , claimerViews  :: [View]  -- ^ [] => claim-only.
+-- library implements it too, because in-process there is no pipe. The plugin
+-- rdf-claim uses it for the queries of one view.
+--
+-- With 'chainListIndex' set, each step's store also holds the 'listIndex' of that
+-- step's input, in the named graph 'listIndexGraph'. Default-graph patterns
+-- do not see it and a step emits only what it CONSTRUCTs, so the index never
+-- crosses a step boundary: each step reads an index of its own input, also
+-- after a step renamed list cells.
+-- chainConstructs cs d (ChainOpts False) = foldr (\c k -> runConstruct c >=> k) pure cs d
+data ChainOpts = ChainOpts
+  { chainListIndex :: Bool   -- ^ default False.
   }
 
-sourceGraphOf   :: Iri -> Iri
-frontierGraphOf :: Iri -> Iri
+chainConstructs :: [Construct] -> Dataset -> ChainOpts -> IO Dataset
 
-data ClaimerStep c = ClaimerStep
-  { stepClaimer  :: Claimer c
-  , stepSource   :: ClaimedSet c
-  , stepFrontier :: FrontierSet c
-  , stepViews    :: [(Iri, ProjectedSet)]
-    -- ^ aligned 1:1 with 'claimerViews'; an empty 'ProjectedSet' means "this
-    -- view matched nothing", still distinguishable per view.
-  }
-
--- runClaimer cl ws = claim (claimerClaims cl) ws, then fan the views out over
--- 'viewFeed' claimed frontier; the remainder is the graphless rest for the wire.
-runClaimer :: Claimer c -> WorkingSet -> IO (ClaimerStep c, WorkingSet)
-
-data Some (f :: ClaimId -> Type) where
-  Some :: f c -> Some f
-
-type SomeClaimer = Some Claimer
-
--- The wire around one claimer: upstream claims pass through untouched, then
--- the claimer's own channels. The frontier channel carries COPIES in the
--- :frontier graph — provenance of what the views were fed beyond the source
--- (source ∪ frontier = exactly the view inputs). The borrowed originals stay
--- graphless in the rest, so frontier is the one channel whose quads appear
--- twice on the wire.
-data WireChannel
-  = PassThroughChannel | SourceChannel | FrontierChannel | ViewChannel | RestChannel
-
--- claimerShape =
---   PassThroughChannel ‖ SourceChannel ‖ FrontierChannel ‖ Many ViewChannel ‖ RestChannel
-claimerShape :: StreamShape WireChannel
-
-data ClaimerResult = ClaimerResult
-  { resultStep        :: Some ClaimerStep
-  , resultRest        :: WorkingSet   -- ^ stays graphless on the wire.
-  , resultPassThrough :: QuadStream   -- ^ upstream claims, untouched.
-  }
-
--- | One document, one claimer; anything else is an error.
-loadClaimer :: Dataset -> Either Error SomeClaimer
-
--- applyClaimer cl wire = 'splitClaimable' the wire, 'mkWorkingSet' the
--- graphless side, 'runClaimer' over it, carry the named side as pass-through.
-applyClaimer :: SomeClaimer -> QuadStream -> IO ClaimerResult
-
--- Serializes the channels: pass-through unchanged, claimed → source graph,
--- frontier copies → frontier graph, each view → its own graph, rest stays
--- graphless. The CLI verb is 'Claim' in the Cmd algebra (section 1).
-emitClaimer :: ClaimerResult -> QuadStream
-
--- SHACL validation.
-data BuiltinName = Shacl | Skos
-type ShapeSource = Pattern
-
-resolveBuiltinShapes :: BuiltinName -> Maybe FilePath
-
-data ValidationStats = ValidationStats
-  { validationQuadsIn  :: Int
-  , validationQuadsOut :: Int
-  }
-
--- | Consumes the same 'Store' (the shacl dataset is derived from it), so validation
--- composes with the SPARQL ops over a single materialization. Returns the original
--- data ++ the report in a named graph, the 'Summary' verdict, and validation counts
--- for provenance.
-validate :: Store -> [ShapeSource] -> Iri {- reportGraph -} -> IO (QuadStream, Summary, ValidationStats)
-
-data ShapeViolation = ShapeViolation
-  { focusNode        :: String
-  , path             :: String
-  , severity         :: Severity
-  , sourceConstraint :: String
-  , message          :: String
-  , value            :: String
-  }
-
-data Severity = Info | Warning | Violation
-
-data Summary = Summary
-  { conforms       :: Bool
-  , violationCount :: Int
-  , violations     :: [ShapeViolation]
-  }
+-- | Positions of RDF list cells, so a query reads a position instead of
+-- counting it with @rdf:rest*@ (cost quadratic in the list length, paid again
+-- at each site that needs it). One linear pass over the dataset. For each
+-- well-formed list, in 'listIndexGraph':
+--
+-- > ?cell list:head ?head ; list:index ?i .   # i from 0; the head is its own cell 0
+-- > ?head list:length ?n .
+--
+-- A list is well-formed when its head is no object of rdf:rest, each cell has
+-- exactly one rdf:first and one rdf:rest, the walk ends at rdf:nil, and no
+-- cell is reached twice (no cycle, no tail shared with another list). Other
+-- lists get no index triples: a position that is not unique is not stated.
+listIndex      :: Dataset -> Dataset
+listIndexGraph :: Iri   -- ^ urn:rdf-cli:list#index; terms in urn:rdf-cli:list#.
 
 type Text = String
-
-formatMarkdownReport :: Summary -> String {- label -} -> Text
 
 -- | RDFC-1.0 canonical form: canonical blank-node labels, sorted N-Quads.
 -- Materializes the whole stream.
@@ -603,14 +481,12 @@ data OpKind
   | MaterializeOp
   | SelectOp
   | ConstructOp
-  | ValidateOp
   | FilterOp
   | MapOp
   | SkolemOp
-  | RequireConformanceOp
 
 -- | Measured facts kept in lineage. Data-dependent fields are only filled by ops that
--- actually materialize ('materialize', 'validate'); streaming ops leave them Nothing —
+-- actually materialize ('materialize'); streaming ops leave them Nothing —
 -- the stream is still unconsumed when the envelope is passed on.
 data Meta = Meta
   { startedAt  :: Timestamp
@@ -618,8 +494,6 @@ data Meta = Meta
   , quadsIn    :: Maybe Int
   , quadsOut   :: Maybe Int
   , droppedIn  :: Maybe Int     -- ^ quads oxigraph refused (the materialize warning).
-  , validation :: Maybe Summary -- ^ validate only: the SHACL verdict, readable downstream.
-  , passed     :: Maybe Bool    -- ^ requireConformance only.
   }
 type Timestamp = String
 
@@ -635,15 +509,9 @@ materializeOp :: Op QuadStream Store
 selectOp      :: Query -> Op Store Results
 constructOp   :: Query -> Op Store QuadStream
 
--- | 'validate' lifts so its 'Summary' lands in the appended result's
--- 'meta.validation'. There is no bespoke return value — the verdict travels
--- as lineage.
-validateOp :: [ShapeSource] -> Iri -> Op Store QuadStream
-
--- | A guard is an ordinary 'Op' that reads the lineage and may abort: it
--- scans for the latest 'validateOp' result and stops the pipeline when it
--- did not conform — the "check validity, otherwise abort" use case.
-requireConformance :: Op a a
+-- | A guard is an ordinary 'Op' that reads the lineage and may abort with
+-- 'Abort'. rdf-cli has no guard of its own; the plugin rdf-validate has one
+-- (it aborts when the latest validation did not conform).
 data Abort = Abort OpId String   -- ^ thrown in IO: which op aborted, and why.
 
 -- | Render lineage to PROV-O RDF on demand (opt-in):
@@ -681,14 +549,17 @@ type Datatype = Iri
 data Term
   = NamedNode    Iri
   | BlankNode    String
-  | Literal      Lexical (Maybe LangTag) Datatype
+  | Literal      Lexical (Maybe LangTag) (Maybe Direction) Datatype
   | DefaultGraph                            -- ^ the "no graph" graph term
+
+type Direction = String   -- ^ RDF 1.2 base direction: "ltr" | "rtl"; datatype rdf:dirLangString.
 
 -- | Positional roles are not enforced at the type level here, but the intent is:
 -- subject ∈ {NamedNode, BlankNode}, predicate ∈ {NamedNode},
 -- object ∈ {NamedNode, BlankNode, Literal}, graph ∈ {NamedNode, BlankNode, DefaultGraph}.
 -- RDF/JS represents all positions with the same 'Term' shape; this manifest keeps
 -- that shape rather than introducing separate graph/subject/object term wrappers.
+-- A literal with a direction keeps it in every conversion (src/terms.js).
 -- Language-tagged literals follow RDF/JS: their datatype is rdf:langString; literals
 -- without a language tag carry their explicit datatype.
 data Quad = Quad
@@ -700,6 +571,13 @@ data Quad = Quad
 
 data Dataset     -- ^ @rdf.dataset()@: an in-memory, de-duplicated set of quads.
 data Store       -- ^ oxigraph in-memory triplestore (opaque; the SPARQL engine).
+
+-- Terms  (src/terms.js) — the one module of term conversions. Each keeps the
+-- direction of a literal.
+type ResultTerm = Text   -- ^ one SPARQL JSON results term (uri|bnode|literal|triple).
+termInstance :: Term -> Either Error Term        -- ^ any RDF/JS term (oxigraph, n3) → rdf-ext.
+decodeTerm   :: ResultTerm -> Either Error Term  -- ^ SPARQL JSON → rdf-ext.
+encodeTerm   :: Term -> Either Error ResultTerm  -- ^ rdf-ext → SPARQL JSON.
 
 type Error = String
 -- Error policy: this manifest mirrors the current JS surfaces instead of
@@ -801,28 +679,16 @@ materialize = manifestOnly
 select = manifestOnly
 construct = manifestOnly
 ask = manifestOnly
+queryForm = manifestOnly
+termInstance = manifestOnly
+decodeTerm = manifestOnly
+encodeTerm = manifestOnly
+reportError = manifestOnly
 
-splitClaimable = manifestOnly
-mkWorkingSet = manifestOnly
-claim = manifestOnly
 runConstruct = manifestOnly
 chainConstructs = manifestOnly
-viewFeed = manifestOnly
-feedToDataset = manifestOnly
-asProjected = manifestOnly
-projectView = manifestOnly
-runViews = manifestOnly
-sourceGraphOf = manifestOnly
-frontierGraphOf = manifestOnly
-runClaimer = manifestOnly
-claimerShape = manifestOnly
-loadClaimer = manifestOnly
-applyClaimer = manifestOnly
-emitClaimer = manifestOnly
-
-resolveBuiltinShapes = manifestOnly
-validate = manifestOnly
-formatMarkdownReport = manifestOnly
+listIndex = manifestOnly
+listIndexGraph = manifestOnly
 
 toReadable = manifestOnly
 writeQuads = manifestOnly
@@ -838,12 +704,15 @@ collectDataset = manifestOnly
 readLines = manifestOnly
 
 (>>>) = manifestOnly
+resolveInvocation = manifestOnly
+externalCommands = manifestOnly
+externalPurpose = manifestOnly
+purposeOf = manifestOnly
+runExternal = manifestOnly
 foldPipeline _ _ = manifestOnly   -- eta-expanded: the rank-2 argument must be bound.
 record = manifestOnly
 readOp = manifestOnly
 materializeOp = manifestOnly
 selectOp = manifestOnly
 constructOp = manifestOnly
-validateOp = manifestOnly
-requireConformance = manifestOnly
 provenanceToDataset = manifestOnly

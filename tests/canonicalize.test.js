@@ -23,5 +23,5 @@ test('ask returns a boolean and rejects other query forms', async () => {
   const store = await materialize([rdf.quad(rdf.namedNode('http://example.org/s'), p, rdf.literal('v'))])
   assert.equal(ask(store, 'ASK { ?s ?p ?o }'), true)
   assert.equal(ask(store, 'ASK { ?s <urn:none> ?o }'), false)
-  assert.throws(() => ask(store, 'SELECT * { ?s ?p ?o }'), /not an ASK query/)
+  assert.throws(() => ask(store, 'SELECT * { ?s ?p ?o }'), /expected an ASK query, got SELECT/)
 })

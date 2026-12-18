@@ -12,7 +12,14 @@ test('public api exposes namespace exports', () => {
   assert.equal(typeof sinks.triplify, 'function')
   assert.equal(typeof sinks.datasetToString, 'function')
   assert.equal(typeof pipeline.pipe, 'function')
-  assert.equal(typeof pipeline.requireConformance, 'function')
+})
+
+test('public api has no validate or claim: they are the plugins rdf-validate and rdf-claim', () => {
+  assert.equal(pipeline.requireConformance, undefined)
+  assert.equal(pipeline.validate, undefined)
+  assert.equal(transforms.validate, undefined)
+  assert.equal(transforms.claim, undefined)
+  assert.equal(transforms.loadClaimer, undefined)
 })
 
 test('public api does not expose top-level pipeline components', async () => {

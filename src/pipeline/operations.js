@@ -3,7 +3,6 @@ import {
   materialize as toStore,
   select as sparqlSelect,
   construct as sparqlConstruct,
-  validate as shaclValidate,
   filterQuads,
   mapQuads,
   skolemize,
@@ -11,7 +10,7 @@ import {
 import { getMaterializeStats } from '../transforms/sparql.js'
 import { readFromGlob, readFromStdin } from '../sources/index.js'
 import { toReadable } from '../sinks/index.js'
-import { Value, expectValue, operation, Abort } from './core.js'
+import { Value, expectValue, operation } from './core.js'
 
 const asReadable = (value, op) => toReadable(expectValue(value, 'quads', op).stream)
 const asStore = (value, op) => expectValue(value, 'store', op).store
@@ -47,13 +46,6 @@ export const construct = (query) =>
     value: Value.quads(sparqlConstruct(asStore(env.value, 'construct'), query)),
   }))
 
-// --- SHACL: Op Store QuadStream — the verdict travels as provenance (meta.validation) ---
-export const validate = (shapeSources, opts = {}) =>
-  operation('validate', async (env) => {
-    const { stream, summary, stats = {} } = await shaclValidate(asStore(env.value, 'validate'), shapeSources, opts)
-    return { value: Value.quads(stream), meta: { ...stats, validation: summary } }
-  })
-
 // --- Streaming per-quad transforms: Op QuadStream QuadStream ---
 export const filter = (expr) =>
   operation('filter', (env) => ({
@@ -70,13 +62,3 @@ export const skolem = (baseIri) =>
   operation('skolem', (env) => ({
     value: Value.quads(asReadable(env.value, 'skolem').pipe(skolemize(baseIri))),
   }))
-
-// --- Guard: Op a a — read prior provenance, abort on non-conformance ---
-export const requireConformance = operation('require-conformance', (env) => {
-  const last = [...env.history].reverse().find((r) => r.kind === 'validate')
-  const v = last?.meta.validation
-  if (v && v.conforms === false) {
-    throw new Abort('require-conformance', `validation did not conform: ${v.violationCount} violations`)
-  }
-  return { value: env.value, meta: { passed: true } }
-})

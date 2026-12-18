@@ -2,9 +2,10 @@ import TurtleSerializer from '@rdfjs/serializer-turtle/lib/TurtleSerializer.js'
 import termCompare from '@rdfjs/serializer-turtle/lib/termCompare.js'
 import { activeNamespaces } from '@rdfjs/serializer-turtle/lib/utils.js'
 import rdf from 'rdf-ext'
+import { rdf as rdfNs } from '../namespaces.js'
 import { directionalToNT, isDirectional } from './ntriples.js'
 
-const RDF_REST = rdf.namedNode('http://www.w3.org/1999/02/22-rdf-syntax-ns#rest')
+const RDF_REST = rdfNs.rest
 
 // A reference that is not a node: it only makes refs.length larger.
 const PLACEHOLDER = Object.freeze({ quads: [], predicates: new Map(), isListItem: false })
@@ -14,7 +15,8 @@ function * blankNodesIn (term) {
   if (term.termType === 'Quad') for (const t of [term.subject, term.object]) yield * blankNodesIn(t)
 }
 
-// RDF 1.2 for @rdfjs/serializer-turtle 1.1.5, which does not know triple terms
+// RDF 1.2 for @rdfjs/serializer-turtle 1.1.6 (pinned: the imports above are
+// internal files of the package), which does not know triple terms
 // and base directions. All terms go through toNT.
 // - A triple term is written as "<<( s p o )>>", a directional literal as "v"@lang--dir.
 // - The serializer writes a blank node as "[ … ]" when it counts 0 or 1

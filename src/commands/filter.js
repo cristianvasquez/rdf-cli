@@ -12,6 +12,7 @@ export default defineCommand({
     description:
       'Keep the quads where a SPARQL expression is true. ' +
       'The expression sees one quad: ?s ?p ?o ?g (?g is unbound in the default graph). ' +
+      'EXISTS is rejected: it joins quads, use construct. ' +
       'An expression error counts as false.',
   },
   args: {
@@ -19,12 +20,7 @@ export default defineCommand({
   },
   async run ({ args }) {
     if (!args.expression) fail('provide a SPARQL expression')
-    let transform
-    try {
-      transform = filterQuads(args.expression)
-    } catch (error) {
-      fail(`filter: ${error.message}`)
-    }
+    const transform = filterQuads(args.expression)
     await writeQuads(toReadable(await readFromStdin(NQUADS)).pipe(transform))
   },
 })

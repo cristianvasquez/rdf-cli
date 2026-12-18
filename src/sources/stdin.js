@@ -12,9 +12,6 @@ export async function readFromStdin (hintFormat) {
   }
   const buffer = await getStreamAsBuffer(process.stdin)
   const fmt = detectFormat(buffer.toString('utf8', 0, 500))
-  if (!fmt) {
-    process.stderr.write('error: cannot detect stdin format; use --format\n')
-    process.exit(1)
-  }
+  if (!fmt) throw new Error('cannot detect stdin format; use --format')
   return parseQuads(fmt, Readable.from([buffer]))
 }

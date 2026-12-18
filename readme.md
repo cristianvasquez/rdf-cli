@@ -1,21 +1,10 @@
----
-uuid: 7e28b748-491f-450a-a0d5-afb7f784df2b
-repo-uri: osg://repo/github.com/cristianvasquez/rdf-cli
-repo-name: rdf-cli
-layout: node.js
-tags:
-  - repo/rdf
-repo-group: rdf
-notes: published
----
+# rdf-cli
 
-# [rdf-cli](osg://repo/github.com/cristianvasquez/rdf-cli)
-
-`rdf`: RDF commands that compose over Unix pipes. Install: `npm install -g rdf-cli`.
+`rdf` provides RDF commands that compose over Unix pipes. Install from a checkout with `pnpm install` and `pnpm link --global`, or run `node bin/rdf.js`.
 
 ## Commands
 
-Nodes are stream kinds; edges are commands.
+Nodes are stream kinds. Edges are commands.
 
 <!-- generated:diagram -->
 ```mermaid
@@ -25,7 +14,7 @@ flowchart TD
   IL([IRI lines]) -- fetch --> NQ
   NIL([nothing]) -- endpoint-select --> B([JSONL bindings])
   NIL -- endpoint-construct --> NQ
-  NQ -- "filter · map · construct<br/>claim · validate · skolem<br/>canonicalize · dispatch" --> NQ
+  NQ -- "filter · map · construct<br/>skolem · canonicalize · dispatch" --> NQ
   NQ -- select --> B
   NQ -- ask --> T([text])
   NQ -- pretty --> RDF
@@ -38,7 +27,7 @@ flowchart TD
 | --- | --- | --- |
 | `read` | RDF bytes → N-Quads | Parse RDF files or stdin into N-Quads. |
 | `from-paths` | path lines → N-Quads | Parse the files named on stdin, one path per line, into N-Quads. |
-| `fetch` | IRI lines → N-Quads | Dereference the IRIs on stdin, one per line, into N-Quads. |
+| `fetch` | IRI lines → N-Quads | Dereference IRIs into N-Quads. |
 | `endpoint-select` | nothing → JSONL bindings | Run a remote SPARQL SELECT and emit SPARQL JSON results as a head line followed by binding lines. |
 | `endpoint-construct` | nothing → N-Quads | Run a SPARQL CONSTRUCT or DESCRIBE on a remote endpoint and emit its triples, graphless. |
 | `filter` | N-Quads → N-Quads | Keep the quads where a SPARQL expression is true. |
@@ -46,8 +35,6 @@ flowchart TD
 | `select` | N-Quads → JSONL bindings | Run a SPARQL SELECT and emit SPARQL JSON results as a head line followed by binding lines. |
 | `construct` | N-Quads → N-Quads | Run a SPARQL CONSTRUCT and emit its triples, graphless. |
 | `ask` | N-Quads → text | Run a SPARQL ASK and print true or false; exit 1 on false. |
-| `claim` | N-Quads → N-Quads | Apply one claimer: claimed quads and views move into named graphs. |
-| `validate` | N-Quads → N-Quads | Validate against SHACL shapes; append the report as a named graph; exit 1 on non-conformance. |
 | `skolem` | N-Quads → N-Quads | Replace blank nodes with generated IRIs, one IRI per blank node in the run. |
 | `canonicalize` | N-Quads → N-Quads | Emit the RDFC-1.0 canonical form. |
 | `dispatch` | N-Quads → N-Quads | Write each named graph under ROOT to a file; pass the other quads on. |
@@ -55,16 +42,21 @@ flowchart TD
 | `table` | JSONL bindings → results document | Serialize SPARQL results as CSV, TSV, or JSON. |
 <!-- /generated:table -->
 
-`rdf <command> --help` gives the arguments. [`spec/manifest.hs`](spec/manifest.hs) gives the contract: types, laws, library API.
+Run `rdf <command> --help` to show the arguments. [`spec/manifest.hs`](spec/manifest.hs) defines the contract: types, laws, and library API.
+
+### External commands
+
+When `<name>` is not a built-in command above, `rdf <name> args` runs the executable `rdf-<name>` from `PATH`, like git. Standard input, standard output, and standard error pass through, and `rdf` returns the exit code of `rdf-<name>`. A built-in command wins over an `rdf-<name>` with the same name. `rdf --help` lists each `rdf-<name>` on `PATH` with the first sentence of its `--help` output (2 s timeout).
 
 ## Rules
 
-- RDF data between commands is N-Quads. `select` and `endpoint-select` emit JSON Lines: first `{"head":{"vars":["s","missing","o"]}}` with variable names in SELECT projection order, then one binding object per line, for example `{"s":{"type":"uri","value":"urn:a"},"o":{"type":"uri","value":"urn:x"}}`. Binding values are SPARQL JSON terms (`uri`, `literal`, or `bnode`, with `value` and optional `xml:lang` or `datatype`); unbound keys are absent, not `null`. The head is emitted even with zero bindings. `table` uses `head.vars` for column order: CSV has plain values, TSV has RDF term syntax and `?`-prefixed headers, and JSON is a complete SPARQL results document. Absent bindings are empty CSV/TSV cells; zero rows still emits the header. JSON consumers must skip the first line to process bindings only.
-- Graphless quads stay graphless. Only `map -g` and `read --graph-from path` add graphs; `map -g default` removes them.
-- Each input file is its own blank-node scope. Labels do not change between commands.
-- In `filter` and `map`, an expression sees one quad: `?s ?p ?o ?g`. `?g` is unbound in the default graph.
-- An error goes to stderr and gives exit code 1. No failure is silent.
-- Input formats: `trig`, `turtle`/`ttl`, `nquads`/`nq`, `ntriples`/`nt`, `jsonld`/`json`, `rdfxml`/`xml`, `n3`. From the file extension, or `--format`.
+- RDF data between commands is N-Quads. `select` and `endpoint-select` emit JSON Lines: first `{"head":{"vars":[...]}}` in SELECT projection order, then one SPARQL JSON binding object per line. Unbound keys are absent, not `null`. `table` uses `head.vars` for column order and outputs CSV, TSV, or JSON.
+- Graphless quads stay graphless. Only `map -g` and `read --graph-from path` add graphs. `map -g default` removes graphs.
+- Each input file keeps its own blank-node scope. Labels do not change between commands.
+- In `filter` and `map`, an expression sees one quad: `?s ?p ?o ?g`. In the default graph, `?g` is unbound.
+- Errors go to standard error with exit code 1. No failure is silent.
+- Input formats are `trig`, `turtle`/`ttl`, `nquads`/`nq`, `ntriples`/`nt`, `jsonld`/`json`, `rdfxml`/`xml`, and `n3`, detected from the file extension or `--format`.
+- A server can advertise a SPARQL endpoint with `void:sparqlEndpoint` (`http://rdfs.org/ns/void#sparqlEndpoint`) in a `Link` header or resource description.
 
 ## Recipes
 
@@ -107,20 +99,6 @@ rdf read --graph-from path 'examples/data/*.ttl' \
   | rdf dispatch file://./out/ --destination out
 ```
 
-```sh
-# Validate: the report is appended as a named graph; exit 1 on non-conformance
-rdf read tests/fixtures/person-valid.ttl | rdf validate --shapes tests/fixtures/person-shape.ttl --markdown-report > /dev/null
-```
-
-```sh
-# Claim: claimed quads and views move into named graphs; the rest stays graphless for the next claim
-rdf read tests/fixtures/person-valid.ttl | rdf claim tests/fixtures/person-claimer.trig | rdf pretty
-```
-
-- Claimer 
-  - explainer: [demo](https://cristianvasquez.github.io/rdf-explainers/claimer-cascade/)
-  - design: [`spec/claim.md`](spec/claim.md).
-
 ## Library
 
 ```js
@@ -132,4 +110,8 @@ console.log(vars) // ['s', 'o'], including when there are no rows
 for await (const row of rows) console.log(row.s.value)
 ```
 
-`pipeline` composes operations and records their provenance as PROV-O. Signatures: [`spec/manifest.hs`](spec/manifest.hs).
+`pipeline` composes operations and records provenance as PROV-O. See [`spec/manifest.hs`](spec/manifest.hs) for signatures.
+
+## License
+
+[MIT](LICENSE)

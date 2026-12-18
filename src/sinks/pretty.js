@@ -38,14 +38,9 @@ const PRETTY_FORMATS = [TRIG, TURTLE, NQUADS, NTRIPLES]
 export async function writePretty (source, { format = TRIG, prefixes = {} } = {}) {
   if (!PRETTY_FORMATS.includes(format)) throw new Error(`unsupported output format: ${format}`)
   const dataset = await collectDataset(source)
-  try {
-    if (format === NQUADS || format === NTRIPLES) {
-      await writeQuads(format === NTRIPLES ? rdf.dataset([...dataset]).toStream().pipe(dropGraph()) : dataset, { format })
-      return
-    }
-    process.stdout.write(await datasetToString(dataset, { format, prefixes }))
-  } catch (error) {
-    process.stderr.write(`error: ${error.message}\n`)
-    process.exit(1)
+  if (format === NQUADS || format === NTRIPLES) {
+    await writeQuads(format === NTRIPLES ? rdf.dataset([...dataset]).toStream().pipe(dropGraph()) : dataset, { format })
+    return
   }
+  process.stdout.write(await datasetToString(dataset, { format, prefixes }))
 }

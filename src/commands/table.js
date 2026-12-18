@@ -19,6 +19,12 @@ export default defineCommand({
   async run ({ args }) {
     const format = (args.format || 'csv').toLowerCase()
     if (!['csv', 'tsv', 'json'].includes(format)) fail(`unsupported table format: ${args.format}`)
-    await writeTable(await readResults(process.stdin), { format })
+    try {
+      await writeTable(await readResults(process.stdin), { format })
+    } catch (error) {
+      fail(error.message === 'no input'
+        ? 'table: no input. The command before it gave no results (see its error above).'
+        : `table: ${error.message}`)
+    }
   },
 })

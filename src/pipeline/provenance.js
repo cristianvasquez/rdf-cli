@@ -1,4 +1,6 @@
+import namespace from '@rdfjs/namespace'
 import rdf from 'rdf-ext'
+import { cliProv as cli, prov, rdf as rdfNs, rdfs, xsd } from '../namespaces.js'
 
 // Render a history array (the OpResults from a run) to PROV-O RDF. Each op becomes a
 // prov:Activity that generates a prov:Entity; input edges become prov:used (activity →
@@ -8,16 +10,11 @@ import rdf from 'rdf-ext'
 // Provenance is RDF, so the result composes straight back into the tool (e.g. render it
 // with sinks.datasetToString, or query it with a SPARQL SELECT).
 
-const prov = rdf.namespace('http://www.w3.org/ns/prov#')
-const rdfs = rdf.namespace('http://www.w3.org/2000/01/rdf-schema#')
-const xsd = rdf.namespace('http://www.w3.org/2001/XMLSchema#')
-const cli = rdf.namespace('urn:rdf-cli:prov#')
-const activity = rdf.namespace('urn:rdf-cli:activity:')
-const entity = rdf.namespace('urn:rdf-cli:entity:')
-const rdfType = rdf.namespace('http://www.w3.org/1999/02/22-rdf-syntax-ns#').type
+const activity = namespace('urn:rdf-cli:activity:', { factory: rdf })
+const entity = namespace('urn:rdf-cli:entity:', { factory: rdf })
+const rdfType = rdfNs.type
 
 const int = (v) => rdf.literal(String(v), xsd.integer)
-const bool = (v) => rdf.literal(String(v), xsd.boolean)
 const dateTime = (v) => rdf.literal(v, xsd.dateTime)
 
 export function provenanceToDataset (history) {
@@ -42,11 +39,6 @@ export function provenanceToDataset (history) {
     if (typeof meta.quadsIn === 'number') add(act, cli.quadsIn, int(meta.quadsIn))
     if (typeof meta.quadsOut === 'number') add(act, cli.quadsOut, int(meta.quadsOut))
     if (typeof meta.droppedIn === 'number') add(act, cli.droppedIn, int(meta.droppedIn))
-    if (typeof meta.passed === 'boolean') add(act, cli.passed, bool(meta.passed))
-    if (meta.validation) {
-      add(act, cli.conforms, bool(meta.validation.conforms))
-      add(act, cli.violationCount, int(meta.validation.violationCount))
-    }
 
     add(ent, rdfType, prov.Entity)
     add(ent, prov.wasGeneratedBy, act)

@@ -6,9 +6,7 @@ export {
   materialize,
   select,
   construct,
-  validate,
   filter,
   map,
   skolem,
-  requireConformance,
 } from './operations.js'

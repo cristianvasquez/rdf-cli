@@ -2,7 +2,7 @@ import { defineCommand } from 'citty'
 import { readFromPaths } from '../sources/paths.js'
 import { writeQuads } from '../sinks/quads.js'
 import { readLines } from '../utils.js'
-import { formatArg, graphFromArg, inputFormat } from './shared.js'
+import { fail, formatArg, graphFromArg, inputFormat } from './shared.js'
 
 export default defineCommand({
   io: { stdin: 'PathLines', stdout: 'NQuads' },
@@ -19,10 +19,7 @@ export default defineCommand({
   async run ({ args }) {
     const graphFrom = args['graph-from']
     const format = inputFormat(args.format)
-    if (graphFrom && graphFrom !== 'path') {
-      process.stderr.write('error: --graph-from only supports "path"\n')
-      process.exit(1)
-    }
+    if (graphFrom && graphFrom !== 'path') fail('--graph-from only supports "path"')
 
     let failed = false
     await writeQuads(

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { Readable } from 'node:stream'
+import { Lexer } from 'n3'
+import { lexer, parseQuads } from '../src/sources/parse.js'
 import { readFromGlob, readFromPaths, streamFileQuads } from '../src/sources/paths.js'
 
 const FIXTURES = fileURLToPath(new URL('./fixtures', import.meta.url))
@@ -107,4 +110,32 @@ test('readFromPaths applies a forced format to every file', async () => {
   await writeFile(`${dir}/data.txt`, '<http://ex/s> <http://ex/p> <http://ex/o> .\n')
   const quads = await collect(readFromPaths([`${dir}/data.txt`], { format: 'text/turtle' }))
   assert.equal(quads.length, 1)
+})
+
+// --- parseQuads: language tags ---
+
+test('parseQuads keeps language tags and reads @prefix after a literal as a keyword', async () => {
+  const input = [
+    '<http://e/a> <http://e/p> "x"@en .',
+    '<http://e/a> <http://e/p> "y"@en-GB .',
+    '<http://e/a> <http://e/v> "1.2" .',
+    '@prefix ex: <http://e/> .',
+    'ex:b ex:p ex:c .',
+    '',
+  ].join('\n')
+  const quads = await collect(parseQuads('text/turtle', Readable.from([input])))
+  assert.deepEqual(
+    quads.map((q) => [q.subject.value, q.predicate.value, q.object.value, q.object.language ?? '']),
+    [
+      ['http://e/a', 'http://e/p', 'x', 'en'],
+      ['http://e/a', 'http://e/p', 'y', 'en-GB'],
+      ['http://e/a', 'http://e/v', '1.2', ''],
+      ['http://e/b', 'http://e/p', 'http://e/c', ''],
+    ],
+  )
+})
+
+test('lexer override has the same flags as the n3 lexer regex', () => {
+  const own = new Lexer({ lineMode: false, n3: false })._langcode
+  assert.equal(lexer()._langcode.flags, own.flags)
 })

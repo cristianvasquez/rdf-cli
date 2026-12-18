@@ -1,6 +1,5 @@
 import ask from './ask.js'
 import canonicalize from './canonicalize.js'
-import claim from './claim.js'
 import construct from './construct.js'
 import dispatch from './dispatch.js'
 import endpointConstruct from './endpoint-construct.js'
@@ -14,7 +13,6 @@ import read from './read.js'
 import select from './select.js'
 import skolem from './skolem.js'
 import table from './table.js'
-import validate from './validate.js'
 
 export const commands = {
   read,
@@ -27,8 +25,6 @@ export const commands = {
   select,
   construct,
   ask,
-  claim,
-  validate,
   skolem,
   canonicalize,
   dispatch,

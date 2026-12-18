@@ -2,7 +2,7 @@ import { defineCommand } from 'citty'
 import { readFromGlob } from '../sources/paths.js'
 import { writeQuads } from '../sinks/quads.js'
 import { readFromStdin } from '../sources/stdin.js'
-import { formatArg, graphFromArg, inputFormat } from './shared.js'
+import { fail, formatArg, graphFromArg, inputFormat } from './shared.js'
 
 export default defineCommand({
   io: { stdin: 'RDF', stdout: 'NQuads' },
@@ -22,16 +22,10 @@ export default defineCommand({
     const patterns = args._ || []
     const graphFrom = args['graph-from']
     const format = inputFormat(args.format)
-    if (graphFrom && graphFrom !== 'path') {
-      process.stderr.write('error: --graph-from only supports "path"\n')
-      process.exit(1)
-    }
+    if (graphFrom && graphFrom !== 'path') fail('--graph-from only supports "path"')
 
     if (patterns.length === 0) {
-      if (graphFrom) {
-        process.stderr.write('error: --graph-from path is only supported for file inputs\n')
-        process.exit(1)
-      }
+      if (graphFrom) fail('--graph-from path is only supported for file inputs')
       await writeQuads(await readFromStdin(format))
       return
     }

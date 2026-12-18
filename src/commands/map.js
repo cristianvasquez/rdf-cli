@@ -3,7 +3,6 @@ import { NQUADS } from '../formats.js'
 import { readFromStdin } from '../sources/stdin.js'
 import { toReadable, writeQuads } from '../sinks/quads.js'
 import { mapQuads } from '../transforms/quadExpr.js'
-import { fail } from './shared.js'
 
 const MAX_REPORTED = 10
 
@@ -14,6 +13,7 @@ export default defineCommand({
     description:
       'Rewrite the quads that match --where with SPARQL expressions. ' +
       'Each rewrite is a SPARQL expression over one quad: ?s ?p ?o ?g (?g is unbound in the default graph). ' +
+      'EXISTS is rejected: it joins quads, use construct. ' +
       'Non-matching quads pass unchanged. If a rewrite fails or gives a term invalid for its position, ' +
       'the quad passes unchanged, the error goes to stderr, and the exit code is 1. ' +
       'Examples: -g \'<urn:batch>\' --where \'!bound(?g)\' assigns a graph to graphless quads; -g default removes graphs.',
@@ -34,12 +34,7 @@ export default defineCommand({
         process.stderr.write(`error: map: ${message}: ${quad.subject.value} ${quad.predicate.value} ${quad.object.value}\n`)
       }
     }
-    let transform
-    try {
-      transform = mapQuads(args.where, rewrite, onMapError)
-    } catch (error) {
-      fail(error.message.startsWith('map:') ? error.message : `map: ${error.message}`)
-    }
+    const transform = mapQuads(args.where, rewrite, onMapError)
     await writeQuads(toReadable(await readFromStdin(NQUADS)).pipe(transform))
     if (errors > 0) {
       process.stderr.write(`error: map: ${errors} quad(s) failed; they passed unchanged\n`)
